@@ -17,15 +17,16 @@ NHL API → Extract → Raw (JSON) → Load → DuckDB (raw) → Transform → D
 | Seasons | 16 (2010-11 to 2025-26) |
 | Games with full boxscores | 20,591 (regular season + playoffs) |
 | Analytics tables | team, skater and goalie game logs, team season stats |
-| Tests | 32 (pytest) |
+| Tests | 48 (pytest) |
 
 **Planned:** exploratory analysis, feature engineering and ML models (game outcomes, player performance).
 
 ## Data Quality
 
-- **Idempotent loads:** `raw.pipeline_runs` records what has been loaded, so the pipeline can be rerun safely and resumes where it stopped.
+- **Idempotent loads:** every load deletes a game's rows before inserting them, so rerunning never duplicates data. `raw.pipeline_runs` records which seasons already have their schedule loaded, and those skip the schedule step.
 - **Polite extraction:** boxscores are fetched with 2 parallel workers, retries and atomic writes (more workers trigger HTTP 429 from the API).
 - **Validation:** `make validate` checks the warehouse after every load, for example that every finished game has a boxscore, every boxscore has exactly two teams, and boxscore goals match the schedule score.
+- **Tests:** 48 pytest tests cover every step: team and schedule extraction, boxscore extraction with its retries, loading, `pipeline_runs`, the staging transforms, team stats, game logs, the validation checks and the pipeline's rerun logic. They run on a throwaway DuckDB (in memory or in a temp folder) and never call the API (`make test`).
 
 ## Project Structure
 
@@ -46,7 +47,7 @@ nhl-data-platform/
 │   ├── load/
 │   │   ├── load_raw_to_duckdb.py  # load raw schedule JSON into DuckDB
 │   │   ├── load_boxscores_to_duckdb.py  # load boxscores (team, skaters, goalies) into DuckDB
-│   │   └── pipeline_runs.py       # track which teams/seasons have been loaded
+│   │   └── pipeline_runs.py       # track which seasons have their schedule loaded
 │   ├── transform/
 │   │   ├── transform_games.py     # raw → staging (regular season + playoffs)
 │   │   ├── build_team_stats.py    # staging → analytics.team_stats (legacy)
@@ -54,6 +55,7 @@ nhl-data-platform/
 │   └── pipeline/
 │       ├── run_pipeline.py        # orchestrates extract, load and transform for a full season
 │       └── validate.py            # consistency checks over the warehouse
+├── tests/                     # pytest, throwaway DuckDB, no network
 ├── docs/
 │   └── data-dictionary.md     # tables, grain, columns, caveats
 ├── warehouse/
@@ -81,7 +83,7 @@ make install
 make pipeline SEASON=20232024
 ```
 
-This fetches all teams for the season, extracts and loads schedule data and boxscores, builds the game logs, and prints a summary of regular season and playoff games loaded. Already-loaded seasons are skipped automatically.
+This fetches all teams for the season, extracts and loads schedule data and boxscores, builds the game logs, and prints a summary of regular season and playoff games loaded. Seasons already in `raw.pipeline_runs` skip the schedule extract and load. Boxscores already on disk are not downloaded again, but the boxscore load and the game logs are rebuilt on every run.
 
 **Build the whole warehouse (2010-11 to 2025-26) and check it:**
 ```bash
