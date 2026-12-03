@@ -19,3 +19,4 @@ reports/*.md
 
 dbt_nhl/target/
 dbt_nhl/dbt_packages/
+.ipynb_checkpoints/
