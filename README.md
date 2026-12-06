@@ -19,7 +19,9 @@ NHL API → Extract → Raw (JSON) → Load → DuckDB (raw) → Transform → D
 | Analytics tables | team, skater and goalie game logs, team season stats |
 | Tests | 48 (pytest) |
 
-**Planned:** exploratory analysis, feature engineering and ML models (game outcomes, player performance).
+**ML so far:** a baseline and an Elo rating model for game outcomes, both scored on the 2024-25 and 2025-26 regular seasons (see [ML results](#ml-results)).
+
+**Planned:** form features (rolling averages over past games), a logistic regression and player performance models.
 
 ## Data Quality
 
@@ -27,6 +29,32 @@ NHL API → Extract → Raw (JSON) → Load → DuckDB (raw) → Transform → D
 - **Polite extraction:** boxscores are fetched with 2 parallel workers, retries and atomic writes (more workers trigger HTTP 429 from the API).
 - **Validation:** `make validate` checks the warehouse after every load, for example that every finished game has a boxscore, every boxscore has exactly two teams, and boxscore goals match the schedule score.
 - **Tests:** 48 pytest tests cover every step: team and schedule extraction, boxscore extraction with its retries, loading, `pipeline_runs`, the staging transforms, team stats, game logs, the validation checks and the pipeline's rerun logic. They run on a throwaway DuckDB (in memory or in a temp folder) and never call the API (`make test`).
+
+## ML results
+
+The task is to predict whether the home team wins a regular season game, using only what was known before puck drop. Every model is scored on the same test set: all regular season games of 2024-25 and 2025-26 (2,624 games). Earlier seasons are only used for training and tuning.
+
+| Model | Accuracy | Log loss | Brier score |
+|---|---|---|---|
+| Baseline: home team always wins | 0.542 | 0.690 | 0.248 |
+| Elo rating | 0.553 | 0.679 | 0.243 |
+
+A coin flip gives a log loss of 0.693 and a Brier score of 0.25. Hockey has a lot of randomness (few goals, hot goalies, overtime and shootouts), and public models that also use shot data stay around 60 to 64% accuracy. Log loss and Brier score are the main metrics because they reward honest probabilities. Accuracy on 2,624 games can move about a point by chance alone.
+
+**Baseline** (`notebooks/01_baseline.ipynb`) predicts the home win rate of the training seasons (54.1%) for every game.
+
+**Elo** (`notebooks/02_elo.ipynb`) gives every team a rating that starts at 1500 and is updated after each game, in date order, so a prediction only ever uses games played before it. The win probability comes from the rating difference plus a home advantage. The method and its parameters follow Neil Paine's [NHL Elo methodology](https://neilpaine.substack.com/p/how-my-nhl-elo-ratings-and-forecast) (2021): K = 6, 70% of each rating carried over between seasons with the other 30% pulled toward 1505, and 1490 for expansion teams (VGK, SEA). Relocated franchises keep their rating (ATL to WPG, PHX and ARI to UTA). Playoff games and margin of victory are not used yet.
+
+The article adds 50 points for home advantage. That gives two equal teams a 57.1% chance for the home side, but home teams won 54.3% of the training games. I tested four values (20, 30, 40 and 50) on the 15,298 regular season games from 2011-12 to 2023-24, leaving out 2010-11 because every team still starts at 1500 there, and kept the one with the lowest training log loss. The test seasons played no part in the choice.
+
+| Home advantage | Training log loss | Mean predicted home win |
+|---|---|---|
+| 50 (article) | 0.6734 | 57.0% |
+| 40 | 0.6722 | 55.6% |
+| **30** | **0.6718** | **54.2%** |
+| 20 | 0.6723 | 52.8% |
+
+With 30 points the average predicted home win matches the real rate, so the model uses 30. Compared with the article's 50, it improves the test log loss (0.680 to 0.679) and Brier score (0.2436 to 0.2429). Accuracy goes from 0.566 to 0.553, a change within the noise of a 2,624 game test set, coming from close games where the model now leans to the away team.
 
 ## Project Structure
 
@@ -55,6 +83,9 @@ nhl-data-platform/
 │   └── pipeline/
 │       ├── run_pipeline.py        # orchestrates extract, load and transform for a full season
 │       └── validate.py            # consistency checks over the warehouse
+├── notebooks/
+│   ├── 01_baseline.ipynb      # home-win baseline, scored on the test seasons
+│   └── 02_elo.ipynb           # Elo ratings, tuning and test scores
 ├── tests/                     # pytest, throwaway DuckDB, no network
 ├── docs/
 │   └── data-dictionary.md     # tables, grain, columns, caveats
@@ -115,5 +146,6 @@ Seasons follow the NHL format: `YYYYYYYY` (e.g., `20232024` for the 2023-24 seas
 
 - **Python:** data extraction and pipeline orchestration
 - **DuckDB:** local analytical database
+- **pandas, scikit-learn and Jupyter:** models, metrics and notebooks
 - **pytest** and **ruff:** tests, linting and formatting
 - **NHL API:** public API at `https://api-web.nhle.com/v1`
